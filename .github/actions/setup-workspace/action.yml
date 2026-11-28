@@ -1,0 +1,25 @@
+name: Setup workspace
+description: Sets up Node.js with a yarn cache and installs the dependencies of one workspace.
+
+inputs:
+  workspace:
+    description: Name of the folder in workspaces/
+    required: true
+  node-version:
+    description: Node.js version to use
+    required: false
+    default: '24'
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: yarn
+        cache-dependency-path: workspaces/${{ inputs.workspace }}/yarn.lock
+
+    - name: Install dependencies
+      shell: bash
+      working-directory: workspaces/${{ inputs.workspace }}
+      run: yarn install --immutable

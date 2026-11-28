@@ -1,0 +1,29 @@
+name: Pending changesets
+description: >
+  Lists the folders in workspaces/ that use changesets and have at least one
+  pending changeset file, as a JSON array.
+
+outputs:
+  workspaces:
+    description: JSON array of workspace folder names, e.g. ["workspace-a"]
+    value: ${{ steps.find.outputs.workspaces }}
+
+runs:
+  using: composite
+  steps:
+    - name: Find workspaces with pending changesets
+      id: find
+      shell: bash
+      run: |
+        selected="$(
+          for dir in workspaces/*/; do
+            [ -f "${dir}.changeset/config.json" ] || continue
+            if find "${dir}.changeset" -maxdepth 1 -name '*.md' ! -name 'README.md' | grep -q .; then
+              basename "$dir"
+            fi
+          done
+        )"
+
+        json="$(printf '%s\n' "$selected" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+        echo "Workspaces: $json"
+        echo "workspaces=$json" >> "$GITHUB_OUTPUT"
