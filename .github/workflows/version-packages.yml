@@ -1,0 +1,108 @@
+name: Version Packages
+
+# Opens (or updates) one "Version Packages" pull request per workspace that
+# has pending changesets on main. Merging that pull request applies the
+# version bumps and changelog entries for the workspace.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: version-packages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pending:
+    name: Find workspaces with pending changesets
+    runs-on: ubuntu-latest
+    outputs:
+      workspaces: ${{ steps.find.outputs.workspaces }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find workspaces with pending changesets
+        id: find
+        run: |
+          selected="$(
+            for dir in workspaces/*/; do
+              [ -f "${dir}.changeset/config.json" ] || continue
+              if find "${dir}.changeset" -maxdepth 1 -name '*.md' ! -name 'README.md' | grep -q .; then
+                basename "$dir"
+              fi
+            done
+          )"
+          json="$(printf '%s\n' "$selected" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+          echo "Workspaces with pending changesets: $json"
+          echo "workspaces=$json" >> "$GITHUB_OUTPUT"
+
+  version:
+    name: ${{ matrix.workspace }}
+    needs: pending
+    if: needs.pending.outputs.workspaces != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace: ${{ fromJSON(needs.pending.outputs.workspaces) }}
+    defaults:
+      run:
+        working-directory: workspaces/${{ matrix.workspace }}
+    env:
+      WORKSPACE: ${{ matrix.workspace }}
+      RELEASE_BRANCH: changeset-release/${{ matrix.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: workspaces/${{ matrix.workspace }}/yarn.lock
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Apply changesets
+        run: yarn changeset version
+
+      - name: Update lockfile
+        run: yarn install --no-immutable
+
+      - name: Push release branch
+        id: push
+        run: |
+          git add -A .
+          if git diff --cached --quiet; then
+            echo "No version changes for $WORKSPACE"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$RELEASE_BRANCH"
+          git commit -m "Version Packages ($WORKSPACE)"
+          git push --force origin "$RELEASE_BRANCH"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update pull request
+        if: steps.push.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Version Packages ($WORKSPACE)"
+          body="This pull request was opened automatically. It applies the pending changesets in \`workspaces/$WORKSPACE\`: package versions are bumped and changelogs are updated. It is refreshed whenever new changesets land on \`main\`; merge it when you want to release these versions."
+
+          number="$(gh pr list --head "$RELEASE_BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body "$body"
+          else
+            gh pr create --head "$RELEASE_BRANCH" --base main --title "$title" --body "$body"
+          fi
