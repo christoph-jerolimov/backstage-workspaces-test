@@ -1,0 +1,68 @@
+name: Version packages
+description: >
+  Applies the pending changesets of one workspace and opens or updates its
+  "Version Packages" pull request. Dependencies must already be installed.
+  Needs contents: write and pull-requests: write.
+
+inputs:
+  workspace:
+    description: Name of the folder in workspaces/
+    required: true
+  base-branch:
+    description: Branch the pull request targets
+    required: false
+    default: main
+  token:
+    description: Token used to open the pull request
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Apply changesets
+      shell: bash
+      working-directory: workspaces/${{ inputs.workspace }}
+      run: |
+        yarn changeset version
+        yarn install --no-immutable
+
+    - name: Push release branch
+      id: push
+      shell: bash
+      working-directory: workspaces/${{ inputs.workspace }}
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        RELEASE_BRANCH: changeset-release/${{ inputs.workspace }}
+      run: |
+        git add -A .
+        if git diff --cached --quiet; then
+          echo "No version changes for $WORKSPACE"
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git checkout -B "$RELEASE_BRANCH"
+        git commit -m "Version Packages ($WORKSPACE)"
+        git push --force origin "$RELEASE_BRANCH"
+        echo "changed=true" >> "$GITHUB_OUTPUT"
+
+    - name: Create or update pull request
+      if: steps.push.outputs.changed == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        WORKSPACE: ${{ inputs.workspace }}
+        BASE_BRANCH: ${{ inputs.base-branch }}
+        RELEASE_BRANCH: changeset-release/${{ inputs.workspace }}
+      run: |
+        title="Version Packages ($WORKSPACE)"
+        body="This pull request was opened automatically. It applies the pending changesets in \`workspaces/$WORKSPACE\`: package versions are bumped and changelogs are updated. It is refreshed whenever new changesets land on \`$BASE_BRANCH\`; merge it when you want to release these versions."
+
+        number="$(gh pr list --head "$RELEASE_BRANCH" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number // empty')"
+        if [ -n "$number" ]; then
+          gh pr edit "$number" --title "$title" --body "$body"
+        else
+          gh pr create --head "$RELEASE_BRANCH" --base "$BASE_BRANCH" --title "$title" --body "$body"
+        fi

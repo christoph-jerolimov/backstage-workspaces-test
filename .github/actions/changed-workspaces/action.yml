@@ -1,0 +1,64 @@
+name: Changed workspaces
+description: >
+  Lists the folders in workspaces/ that changed since a base commit, as a
+  JSON array. All workspaces are listed when no usable base commit is given
+  or when files in .github/ changed. Requires a checkout with full history.
+
+inputs:
+  base:
+    description: Commit to compare HEAD against. Leave empty to list all workspaces.
+    required: false
+    default: ''
+
+outputs:
+  workspaces:
+    description: JSON array of workspace folder names, e.g. ["workspace-a"]
+    value: ${{ steps.detect.outputs.workspaces }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect changed workspaces
+      id: detect
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+      run: |
+        all_workspaces() {
+          for dir in workspaces/*/; do
+            [ -f "${dir}package.json" ] && basename "$dir"
+          done
+        }
+
+        base=""
+        if [ -n "$BASE" ] && git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+          base="$(git merge-base "$BASE" HEAD || true)"
+        fi
+
+        if [ -z "$base" ]; then
+          echo "No usable base commit, selecting all workspaces"
+          selected="$(all_workspaces)"
+        else
+          changed_files="$(git diff --name-only "$base" HEAD)"
+          echo "Changed files since $base:"
+          echo "$changed_files"
+
+          if echo "$changed_files" | grep -q '^\.github/'; then
+            echo "Files in .github/ changed, selecting all workspaces"
+            selected="$(all_workspaces)"
+          else
+            selected="$(
+              echo "$changed_files" \
+                | sed -n 's|^workspaces/\([^/]*\)/.*|\1|p' \
+                | sort -u \
+                | while read -r name; do
+                    # Skip workspaces that were removed
+                    [ -f "workspaces/$name/package.json" ] && echo "$name"
+                  done
+            )"
+          fi
+        fi
+
+        json="$(printf '%s\n' "$selected" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+        echo "Workspaces: $json"
+        echo "workspaces=$json" >> "$GITHUB_OUTPUT"

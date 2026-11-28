@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -18,58 +18,18 @@ jobs:
     name: Detect changed workspaces
     runs-on: ubuntu-latest
     outputs:
-      workspaces: ${{ steps.detect.outputs.workspaces }}
+      workspaces: ${{ steps.changed.outputs.workspaces }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Detect changed workspaces
-        id: detect
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          all_workspaces() {
-            for dir in workspaces/*/; do
-              [ -f "${dir}package.json" ] && basename "$dir"
-            done
-          }
-
-          base=""
-          case "$EVENT_NAME" in
-            pull_request) base="$(git merge-base "$PR_BASE_SHA" HEAD || true)" ;;
-            push) base="$PUSH_BEFORE_SHA" ;;
-          esac
-
-          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-            echo "No usable base commit, running all workspaces"
-            selected="$(all_workspaces)"
-          else
-            changed_files="$(git diff --name-only "$base" HEAD)"
-            echo "Changed files since $base:"
-            echo "$changed_files"
-
-            if echo "$changed_files" | grep -q '^\.github/workflows/'; then
-              echo "Workflow files changed, running all workspaces"
-              selected="$(all_workspaces)"
-            else
-              selected="$(
-                echo "$changed_files" \
-                  | sed -n 's|^workspaces/\([^/]*\)/.*|\1|p' \
-                  | sort -u \
-                  | while read -r name; do
-                      # Skip workspaces that were removed
-                      [ -f "workspaces/$name/package.json" ] && echo "$name"
-                    done
-              )"
-            fi
-          fi
-
-          json="$(printf '%s\n' "$selected" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
-          echo "Workspaces to run: $json"
-          echo "workspaces=$json" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/changed-workspaces
+        id: changed
+        with:
+          # Pull requests compare against their base, pushes against the
+          # previous commit. Manual runs have neither and verify everything.
+          base: ${{ github.event.pull_request.base.sha || github.event.before }}
 
   workspace:
     name: ${{ matrix.workspace }}
